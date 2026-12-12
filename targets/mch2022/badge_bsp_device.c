@@ -29,7 +29,7 @@ static SemaphoreHandle_t       i2c_semaphore = NULL;
 static RP2040 rp2040;
 static bool   rp2040_initialised = false;
 
-static char const device_name[]         = "MCH2022 badge";
+static char const device_name[]         = "MCH2022";
 static char const device_manufacturer[] = "Badge.Team";
 
 esp_err_t bsp_mch2022_coprocessor_get_handle(RP2040* handle) {

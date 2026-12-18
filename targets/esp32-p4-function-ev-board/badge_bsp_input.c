@@ -95,7 +95,8 @@ esp_err_t bsp_input_get_queue(QueueHandle_t* out_queue) {
 }
 
 bool bsp_input_needs_on_screen_keyboard(void) {
-    return false;
+    // The board only has a touchscreen, no keyboard
+    return true;
 }
 
 esp_err_t bsp_input_read_navigation_key(bsp_input_navigation_key_t key, bool* out_state) {

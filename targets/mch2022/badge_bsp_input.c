@@ -180,14 +180,3 @@ esp_err_t bsp_input_read_action(bsp_input_action_type_t action, bool* out_state)
     }
     return ESP_OK;
 }
-
-// Inject an input event into the queue (bypasses hooks)
-esp_err_t bsp_input_inject_event(bsp_input_event_t* event) {
-    if (event == NULL || event_queue == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (xQueueSend(event_queue, event, pdMS_TO_TICKS(10)) != pdTRUE) {
-        return ESP_ERR_TIMEOUT;
-    }
-    return ESP_OK;
-}

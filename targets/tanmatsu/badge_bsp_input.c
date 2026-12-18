@@ -36,19 +36,6 @@ static bool prev_volume_down_state = false;
 
 static tanmatsu_coprocessor_keys_t current_keys = {0};
 
-// Inject an input event into the queue (bypasses hooks)
-esp_err_t bsp_input_inject_event(bsp_input_event_t* event) {
-    if (event == NULL || event_queue == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    if (xQueueSend(event_queue, event, pdMS_TO_TICKS(10)) != pdTRUE) {
-        return ESP_ERR_TIMEOUT;
-    }
-
-    return ESP_OK;
-}
-
 // Forward declarations - the deferred handler below uses these.
 static void send_navigation_event(bsp_input_navigation_key_t key, bool state, uint32_t modifiers);
 static void send_scancode_event(bsp_input_scancode_t scancode, bool state);

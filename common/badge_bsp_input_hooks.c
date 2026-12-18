@@ -7,6 +7,7 @@
 #include "bsp/input.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 
 typedef struct {
     bsp_input_hook_cb_t callback;
@@ -16,6 +17,7 @@ typedef struct {
 
 static bsp_input_hook_entry_t input_hooks[BSP_INPUT_MAX_HOOKS] = {0};
 static SemaphoreHandle_t      input_hooks_mutex                = NULL;
+static TaskHandle_t           input_hooks_owner                = NULL;  // Task currently running the hooks
 
 void bsp_input_hooks_initialize(void) {
     if (input_hooks_mutex == NULL) {
@@ -28,9 +30,17 @@ bool bsp_input_hooks_process(bsp_input_event_t* event) {
         return false;
     }
 
+    // Events generated from within a hook callback (e.g. a hook that injects a
+    // replacement event) are not offered to the hooks again: this prevents
+    // endless recursion and a deadlock on the hooks mutex.
+    if (input_hooks_owner != NULL && input_hooks_owner == xTaskGetCurrentTaskHandle()) {
+        return false;
+    }
+
     bool consumed = false;
 
     if (xSemaphoreTake(input_hooks_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        input_hooks_owner = xTaskGetCurrentTaskHandle();
         for (int i = 0; i < BSP_INPUT_MAX_HOOKS; i++) {
             if (input_hooks[i].in_use && input_hooks[i].callback != NULL) {
                 if (input_hooks[i].callback(event, input_hooks[i].user_data)) {
@@ -39,6 +49,7 @@ bool bsp_input_hooks_process(bsp_input_event_t* event) {
                 }
             }
         }
+        input_hooks_owner = NULL;
         xSemaphoreGive(input_hooks_mutex);
     }
 

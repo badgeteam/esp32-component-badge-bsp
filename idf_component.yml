@@ -40,7 +40,7 @@ dependencies:
     version: "=0.0.2"
     rules:
       - if: "target == esp32"
-description: Badge BSP
+description: ESP-IDF board support component for Badge.Team, Nicolai Electronics and other devices (Tanmatsu, Kami, MCH2022 badge, Hackerhotel 2024 badge, Hackaday 2025 badge, WHY2025 badge, Bornhack 2024 badge, Bornhack 2025 badge, Heltec V3, ESP32-S31-Korvo-1, ESP32-P4-function-ev-board)
 license: MIT
 issues: https://github.com/badgeteam/esp32-component-badge-bsp/issues
 repository: git://github.com/badgeteam/esp32-component-badge-bsp.git

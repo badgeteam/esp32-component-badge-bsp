@@ -313,9 +313,12 @@ int bsp_input_hook_register(bsp_input_hook_cb_t callback, void* user_data);
 void bsp_input_hook_unregister(int hook_id);
 
 /// @brief Inject an input event into the queue
-/// This bypasses hooks and directly queues the event.
+/// The event is offered to the registered input hooks first, like the events
+/// of the device itself, and queued if no hook consumes it. Events injected from
+/// within a hook callback skip the hooks and are queued directly.
+/// Can be called from any task, but not from ISR context.
 /// @param event The event to inject
-/// @return ESP-IDF error code
+/// @return ESP-IDF error code (ESP_OK if the event was queued or consumed by a hook)
 esp_err_t bsp_input_inject_event(bsp_input_event_t* event);
 
 #ifdef __cplusplus

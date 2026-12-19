@@ -1,3 +1,4 @@
+#include "badge_bsp_input_hooks.h"
 #include "bsp/audio.h"
 #include "bsp/device.h"
 #include "bsp/display.h"
@@ -24,7 +25,6 @@ esp_err_t bsp_power_initialize(void);
 esp_err_t bsp_rtc_initialize(void);
 esp_err_t bsp_orientation_initialize(void);
 esp_err_t bsp_sensor_initialize(void);
-esp_err_t bsp_input_hooks_initialize(void);
 esp_err_t bsp_catt_initialize(void);
 esp_err_t bsp_sao_initialize(void);
 esp_err_t bsp_storage_initialize(void);
@@ -56,14 +56,15 @@ esp_err_t bsp_device_initialize(const bsp_configuration_t* configuration) {
         if (return_value == ESP_OK) return_value = res;
     }
 
+    // Initialize input hooks (also when the input hardware fails to initialize,
+    // the input queue and event injection can still be used)
+    bsp_input_hooks_initialize();
+
     // Initialize the input framework
     res = bsp_input_initialize();
     if (res != ESP_OK) {
         ESP_LOGE(TAG, "Failed to initialize input framework");
         if (return_value == ESP_OK) return_value = res;
-    } else {
-        // Initialize input hooks
-        bsp_input_hooks_initialize();
     }
 
     // Initialize power

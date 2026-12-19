@@ -58,14 +58,4 @@ esp_err_t __attribute__((weak)) bsp_input_get_touch_coordinates(uint16_t* out_x,
     return ESP_ERR_NOT_SUPPORTED;
 }
 
-esp_err_t __attribute__((weak)) bsp_input_inject_event(bsp_input_event_t* event) {
-    if (event == NULL || event_queue == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    if (xQueueSend(event_queue, event, pdMS_TO_TICKS(10)) != pdTRUE) {
-        return ESP_ERR_TIMEOUT;
-    }
-
-    return ESP_OK;
-}
+// bsp_input_inject_event() is implemented in common/badge_bsp_input_hooks.c for all targets

@@ -413,6 +413,7 @@ static void tca8418_key_callback(tca8418_handle_t* handle) {
             case HACKADAY2025_KEY_SPACE:
                 send_navigation_event(BSP_INPUT_NAVIGATION_KEY_SPACE_M, pressed, active_modifiers);
                 send_scancode_event(BSP_INPUT_SCANCODE_SPACE, pressed);
+                if (pressed) handle_keyboard_text_entry(' ', ' ', " ", " ", " ", " ", active_modifiers);
                 break;
             case HACKADAY2025_KEY_RIGHT:
                 send_navigation_event(BSP_INPUT_NAVIGATION_KEY_RIGHT, pressed, active_modifiers);
@@ -436,7 +437,7 @@ static void tca8418_key_callback(tca8418_handle_t* handle) {
                 break;
             case HACKADAY2025_KEY_NUM_MINUS:
                 send_scancode_event(BSP_INPUT_SCANCODE_KPMINUS, pressed);
-                if (pressed) handle_keyboard_text_entry('-', '-', "-", "-", "-", "-", active_modifiers);
+                if (pressed) handle_keyboard_text_entry('-', '_', "-", "_", "-", "_", active_modifiers);
                 break;
             case HACKADAY2025_KEY_NUM_6:
                 send_scancode_event(BSP_INPUT_SCANCODE_6, pressed);

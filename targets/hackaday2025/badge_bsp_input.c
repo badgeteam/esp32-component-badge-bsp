@@ -3,10 +3,10 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include "badge_bsp_gpio_buttons.h"
 #include "badge_bsp_input_hooks.h"
 #include "bsp/i2c.h"
 #include "bsp/input.h"
-#include "driver/gpio.h"
 #include "esp_check.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
@@ -16,12 +16,23 @@
 
 static char const* TAG = "BSP INPUT";
 
-static QueueHandle_t    event_queue       = NULL;
-static bool             prev_button_state = false;
-static tca8418_handle_t tca8418_handle    = {0};
-static uint32_t         active_modifiers  = 0;
-static bool             super_used        = false;
-static bool             key_state[128]    = {0};
+static QueueHandle_t             event_queue      = NULL;
+static bsp_gpio_buttons_handle_t buttons          = NULL;
+static tca8418_handle_t          tca8418_handle   = {0};
+static uint32_t                  active_modifiers = 0;
+static bool                      super_used       = false;
+static bool                      key_state[128]   = {0};
+
+// The dedicated button on GPIO 0 is active low, it sends the same events as the enter key of the keyboard
+static bsp_gpio_button_t const button_config[] = {
+    {
+        .pin            = BSP_GPIO_BTN,
+        .active_low     = true,
+        .pull           = BSP_GPIO_BUTTON_PULL_UP,
+        .scancode       = BSP_INPUT_SCANCODE_ENTER,
+        .navigation_key = BSP_INPUT_NAVIGATION_KEY_RETURN,
+    },
+};
 
 typedef enum {
     HACKADAY2025_KEY_F1       = 2,
@@ -169,25 +180,6 @@ static void handle_keyboard_text_entry(char ascii, char ascii_shift, char const*
         event.args_keyboard.utf8[1] = 0;
     }
     xQueueSend(event_queue, &event, 0);
-}
-
-IRAM_ATTR static void button_interrupt_handler(void* pvParameters) {
-    bool state = !gpio_get_level(BSP_GPIO_BTN);  // GPIO is active low
-    if (state != prev_button_state) {
-        prev_button_state                = state;
-        bsp_input_event_t scancode_event = {
-            .type                   = INPUT_EVENT_TYPE_SCANCODE,
-            .args_scancode.scancode = BSP_INPUT_SCANCODE_ENTER | (state ? 0 : BSP_INPUT_SCANCODE_RELEASE_MODIFIER),
-        };
-        xQueueSendFromISR(event_queue, &scancode_event, false);
-        bsp_input_event_t navigation_event = {
-            .type                      = INPUT_EVENT_TYPE_NAVIGATION,
-            .args_navigation.key       = BSP_INPUT_NAVIGATION_KEY_RETURN,
-            .args_navigation.modifiers = 0,
-            .args_navigation.state     = state,
-        };
-        xQueueSendFromISR(event_queue, &navigation_event, false);
-    }
 }
 
 static void tca8418_cad_callback(tca8418_handle_t* handle) {
@@ -542,16 +534,14 @@ esp_err_t bsp_input_initialize(void) {
         ESP_RETURN_ON_FALSE(event_queue, ESP_ERR_NO_MEM, TAG, "Failed to create input event queue");
     }
 
-    gpio_config_t int_pin_cfg = {
-        .pin_bit_mask = BIT64(BSP_GPIO_BTN),
-        .mode         = GPIO_MODE_INPUT,
-        .pull_up_en   = true,
-        .pull_down_en = false,
-        .intr_type    = GPIO_INTR_ANYEDGE,
-    };
-    ESP_RETURN_ON_ERROR(gpio_config(&int_pin_cfg), TAG, "Failed to configure button GPIO");
-    ESP_RETURN_ON_ERROR(gpio_isr_handler_add(BSP_GPIO_BTN, button_interrupt_handler, NULL), TAG,
-                        "Failed to add interrupt handler for button GPIO");
+    if (buttons == NULL) {
+        bsp_gpio_buttons_config_t buttons_config = {
+            .buttons     = button_config,
+            .num_buttons = sizeof(button_config) / sizeof(button_config[0]),
+            .debounce_ms = BSP_GPIO_BUTTONS_DEFAULT_DEBOUNCE_MS,
+        };
+        ESP_RETURN_ON_ERROR(bsp_gpio_buttons_create(&buttons_config, &buttons), TAG, "Failed to initialize button");
+    }
 
     i2c_master_bus_handle_t i2c_handle;
     bsp_i2c_primary_bus_get_handle(&i2c_handle);
@@ -678,7 +668,9 @@ esp_err_t bsp_input_read_scancode(bsp_input_scancode_t key, bool* out_state) {
 
     if (key == BSP_INPUT_SCANCODE_ENTER) {
         // The enter scancode is shared between the keypad and the dedicated hardware button
-        *out_state = key_state[HACKADAY2025_KEY_ENTER] || prev_button_state;
+        bool button_state = false;
+        bsp_gpio_buttons_read_scancode(buttons, BSP_INPUT_SCANCODE_ENTER, &button_state);
+        *out_state = key_state[HACKADAY2025_KEY_ENTER] || button_state;
         return ESP_OK;
     }
 

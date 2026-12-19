@@ -6,18 +6,16 @@
 #include <inttypes.h>
 #include <stdint.h>
 #include <string.h>
+#include "badge_bsp_gpio_buttons.h"
 #include "badge_bsp_input_hooks.h"
 #include "bsp/input.h"
 #include "bsp/tanmatsu.h"
-#include "driver/gpio.h"
 #include "esp_check.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/projdefs.h"
 #include "freertos/queue.h"
-#include "freertos/timers.h"
-#include "hal/gpio_types.h"
 #include "tanmatsu_coprocessor.h"
 #include "tanmatsu_hardware.h"
 
@@ -32,33 +30,22 @@ static char     key_repeat_ascii     = '\0';
 static char     key_repeat_utf8[5]   = {0};
 static uint32_t key_repeat_modifiers = 0;
 
-static bool prev_volume_down_state = false;
+static bsp_gpio_buttons_handle_t gpio_buttons = NULL;
+
+// The volume down button is connected to a GPIO of the ESP32-P4 (the other keys are read by the coprocessor).
+// It is active low, the internal pull resistors are not used.
+static bsp_gpio_button_t const gpio_button_config[] = {
+    {
+        .pin            = BSP_GPIO_BTN_VOLUME_DOWN,
+        .active_low     = true,
+        .pull           = BSP_GPIO_BUTTON_PULL_NONE,
+        .scancode       = BSP_INPUT_SCANCODE_ESCAPED_VOLUME_DOWN,
+        .navigation_key = BSP_INPUT_NAVIGATION_KEY_VOLUME_DOWN,
+        .modifiers      = 0,
+    },
+};
 
 static tanmatsu_coprocessor_keys_t current_keys = {0};
-
-// Forward declarations - the deferred handler below uses these.
-static void send_navigation_event(bsp_input_navigation_key_t key, bool state, uint32_t modifiers);
-static void send_scancode_event(bsp_input_scancode_t scancode, bool state);
-
-// Runs on the FreeRTOS Timer Service task; safe to call hook callbacks.
-static void volume_down_deferred(void* pvParameter1, uint32_t ulParameter2) {
-    (void)pvParameter1;
-    bool state = (ulParameter2 != 0);
-    send_scancode_event(BSP_INPUT_SCANCODE_ESCAPED_VOLUME_DOWN, state);
-    send_navigation_event(BSP_INPUT_NAVIGATION_KEY_VOLUME_DOWN, state, 0);
-}
-
-IRAM_ATTR static void volume_down_gpio_interrupt_handler(void* pvParameters) {
-    bool state = !gpio_get_level(BSP_GPIO_BTN_VOLUME_DOWN);  // GPIO is active low
-    if (state != prev_volume_down_state) {
-        prev_volume_down_state           = state;
-        // Defer event delivery so we can call the hook chain (which is not
-        // ISR-safe) from the FreeRTOS Timer Service task.
-        BaseType_t higher_priority_woken = pdFALSE;
-        xTimerPendFunctionCallFromISR(volume_down_deferred, NULL, (uint32_t)state, &higher_priority_woken);
-        portYIELD_FROM_ISR(higher_priority_woken);
-    }
-}
 
 static void send_navigation_event(bsp_input_navigation_key_t key, bool state, uint32_t modifiers) {
     bsp_input_event_t event = {
@@ -465,16 +452,15 @@ esp_err_t bsp_input_initialize(void) {
         ESP_RETURN_ON_FALSE(key_repeat_thread_handle, ESP_ERR_NO_MEM, TAG, "Failed to create key repeat task");
     }*/
 
-    gpio_config_t int_pin_cfg = {
-        .pin_bit_mask = BIT64(BSP_GPIO_BTN_VOLUME_DOWN),
-        .mode         = GPIO_MODE_INPUT,
-        .pull_up_en   = false,
-        .pull_down_en = false,
-        .intr_type    = GPIO_INTR_ANYEDGE,
-    };
-    ESP_RETURN_ON_ERROR(gpio_config(&int_pin_cfg), TAG, "Failed to configure volume down button GPIO");
-    ESP_RETURN_ON_ERROR(gpio_isr_handler_add(BSP_GPIO_BTN_VOLUME_DOWN, volume_down_gpio_interrupt_handler, NULL), TAG,
-                        "Failed to add interrupt handler for volume down button GPIO");
+    if (gpio_buttons == NULL) {
+        bsp_gpio_buttons_config_t gpio_buttons_config = {
+            .buttons     = gpio_button_config,
+            .num_buttons = sizeof(gpio_button_config) / sizeof(gpio_button_config[0]),
+            .debounce_ms = BSP_GPIO_BUTTONS_DEFAULT_DEBOUNCE_MS,
+        };
+        ESP_RETURN_ON_ERROR(bsp_gpio_buttons_create(&gpio_buttons_config, &gpio_buttons), TAG,
+                            "Failed to initialize volume down button");
+    }
 
     tanmatsu_coprocessor_handle_t handle = NULL;
     ESP_RETURN_ON_ERROR(bsp_tanmatsu_coprocessor_get_handle(&handle), TAG, "Failed to get coprocessor handle");
@@ -581,7 +567,8 @@ esp_err_t bsp_input_read_navigation_key(bsp_input_navigation_key_t key, bool* ou
             *out_state = current_keys.key_volume_up;
             break;
         case BSP_INPUT_NAVIGATION_KEY_VOLUME_DOWN:
-            *out_state = !gpio_get_level(BSP_GPIO_BTN_VOLUME_DOWN);
+            *out_state = false;
+            bsp_gpio_buttons_read_navigation_key(gpio_buttons, key, out_state);
             break;
         default:
             *out_state = false;
@@ -807,7 +794,8 @@ esp_err_t bsp_input_read_scancode(bsp_input_scancode_t key, bool* out_state) {
             *out_state = current_keys.key_volume_up;
             break;
         case BSP_INPUT_SCANCODE_ESCAPED_VOLUME_DOWN:
-            *out_state = !gpio_get_level(BSP_GPIO_BTN_VOLUME_DOWN);
+            *out_state = false;
+            bsp_gpio_buttons_read_scancode(gpio_buttons, key, out_state);
             break;
         default:
             *out_state = false;

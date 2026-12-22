@@ -5,6 +5,7 @@
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_idf_version.h"
+#include "esp_partition.h"
 #include "esp_vfs.h"
 #include "esp_vfs_fat.h"
 #include "hal/gpio_types.h"
@@ -29,10 +30,12 @@ static sd_pwr_ctrl_handle_t sd_pwr_handle = NULL;
 static uint8_t*             sd_dma_buf    = NULL;  // 2KB aligned buffer, allocated once and reused
 static char                 sd_mount_point[MOUNT_POINT_STRING_LENGTH] = "";
 static bool                 sd_failed                                 = false;
+static bool                 sd_mounted = false;  // FAT filesystem mounted (sd_card != NULL means initialized)
 
 // Internal FAT filesystem
 static wl_handle_t int_wl_handle                              = WL_INVALID_HANDLE;
 static char        int_mount_point[MOUNT_POINT_STRING_LENGTH] = "";
+static bool        int_mounted = false;  // FAT filesystem mounted (int_wl_handle valid means initialized)
 
 #if SDCARD_WORKAROUND_HOSTED_DOES_SDMMC_HOST_INIT
 static esp_err_t sdmmc_host_init_noop(void) {
@@ -137,11 +140,19 @@ bool bsp_storage_get_supported(bsp_storage_type_t type) {
 bsp_storage_status_t bsp_storage_get_status(bsp_storage_type_t type) {
     switch (type) {
         case BSP_STORAGE_TYPE_INTERNAL:
-            return (int_wl_handle != WL_INVALID_HANDLE) ? BSP_STORAGE_STATUS_MOUNTED : BSP_STORAGE_STATUS_NOT_MOUNTED;
+            if (int_wl_handle == WL_INVALID_HANDLE) {
+                return BSP_STORAGE_STATUS_NOT_MOUNTED;
+            }
+            return int_mounted ? BSP_STORAGE_STATUS_MOUNTED : BSP_STORAGE_STATUS_INITIALIZED;
         case BSP_STORAGE_TYPE_SDCARD:
             if (get_sd_inserted()) {
-                return sd_failed ? BSP_STORAGE_STATUS_ERROR
-                                 : (sd_card ? BSP_STORAGE_STATUS_MOUNTED : BSP_STORAGE_STATUS_NOT_MOUNTED);
+                if (sd_failed) {
+                    return BSP_STORAGE_STATUS_ERROR;
+                }
+                if (sd_card == NULL) {
+                    return BSP_STORAGE_STATUS_NOT_MOUNTED;
+                }
+                return sd_mounted ? BSP_STORAGE_STATUS_MOUNTED : BSP_STORAGE_STATUS_INITIALIZED;
             } else {
                 return BSP_STORAGE_STATUS_NOT_PRESENT;
             }
@@ -150,6 +161,146 @@ bsp_storage_status_t bsp_storage_get_status(bsp_storage_type_t type) {
             break;
     }
     return BSP_STORAGE_STATUS_NOT_SUPPORTED;
+}
+
+static void sdcard_call_host_deinit(const sdmmc_host_t* host) {
+    if (host->flags & SDMMC_HOST_FLAG_DEINIT_ARG) {
+        host->deinit_p(host->slot);
+    } else {
+        host->deinit();
+    }
+}
+
+// Power cycle the SD card and prepare the SDMMC host and slot configuration
+static esp_err_t sdcard_prepare(sdmmc_host_t* host, sdmmc_slot_config_t* slot_config) {
+    ESP_LOGI(TAG, "Initializing SD card");
+
+    // Power cycle the SD card to ensure it's in a known state
+    // This prevents issues when the card was left in SDMMC mode from a previous session
+    esp_err_t res = reset_sd_card();
+    if (res != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to reset SD card");
+        return res;
+    }
+
+    if (sd_dma_buf == NULL) {
+        ESP_LOGI(TAG, "Allocating SD DMA buffer");
+        sd_dma_buf = heap_caps_malloc(512 * 4, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        if (sd_dma_buf == NULL) {
+            ESP_LOGE(TAG, "Failed to allocate DMA buffer for SD card");
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
+    *host                 = (sdmmc_host_t)SDMMC_HOST_DEFAULT();
+    host->slot            = SDMMC_HOST_SLOT_0;     // Use SLOT0 for native IOMUX pins
+    host->max_freq_khz    = SDMMC_FREQ_HIGHSPEED;  // 40MHz
+    host->pwr_ctrl_handle = sd_pwr_handle;
+#if SDCARD_WORKAROUND_HOSTED_DOES_SDMMC_HOST_INIT
+    // ESP-Hosted already owns the shared SDMMC host controller, so skip init. Don't set
+    // host.deinit: it shares a union with deinit_p, which must still release slot 0
+    // on unmount (the controller is kept while ESP-Hosted uses it).
+    host->init     = &sdmmc_host_init_noop;
+    host->deinit_p = &sdmmc_host_deinit_slot_hosted;
+#endif
+    host->dma_aligned_buffer = sd_dma_buf;
+
+    *slot_config       = (sdmmc_slot_config_t)SDMMC_SLOT_CONFIG_DEFAULT();
+    slot_config->clk   = GPIO_NUM_43;
+    slot_config->cmd   = GPIO_NUM_44;
+    slot_config->d0    = GPIO_NUM_39;
+    slot_config->d1    = GPIO_NUM_40;
+    slot_config->d2    = GPIO_NUM_41;
+    slot_config->d3    = GPIO_NUM_42;
+    slot_config->width = 4;  // 4-bit mode
+
+    return ESP_OK;
+}
+
+esp_err_t bsp_storage_initialize_without_mounting(bsp_storage_type_t type) {
+    if (type == BSP_STORAGE_TYPE_INTERNAL) {
+        if (int_wl_handle != WL_INVALID_HANDLE) {
+            esp_err_t res = bsp_storage_unmount(BSP_STORAGE_TYPE_INTERNAL);
+            if (res != ESP_OK) {
+                return res;
+            }
+        }
+
+        const esp_partition_t* partition =
+            esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_FAT, "locfd");
+        if (partition == NULL) {
+            ESP_LOGE(TAG, "Internal FAT partition not found");
+            return ESP_ERR_NOT_FOUND;
+        }
+
+        esp_err_t res = wl_mount(partition, &int_wl_handle);
+        if (res != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to initialize wear levelling on internal FAT partition: %s", esp_err_to_name(res));
+            int_wl_handle = WL_INVALID_HANDLE;
+            return res;
+        }
+
+        int_mounted = false;
+        ESP_LOGI(TAG, "Internal FAT partition initialized (not mounted)");
+        return ESP_OK;
+    }
+
+    if (type == BSP_STORAGE_TYPE_SDCARD) {
+        sd_failed = false;
+        if (sd_card) {
+            esp_err_t res = bsp_storage_unmount(BSP_STORAGE_TYPE_SDCARD);
+            if (res != ESP_OK) {
+                return res;
+            }
+        }
+
+        sdmmc_host_t        host;
+        sdmmc_slot_config_t slot_config;
+        esp_err_t           res = sdcard_prepare(&host, &slot_config);
+        if (res != ESP_OK) {
+            sd_failed = true;
+            return res;
+        }
+
+        sdmmc_card_t* card = malloc(sizeof(sdmmc_card_t));
+        if (card == NULL) {
+            sd_failed = true;
+            return ESP_ERR_NO_MEM;
+        }
+
+        res = host.init();
+        if (res != ESP_OK) {
+            ESP_LOGE(TAG, "SDMMC host init failed: %s", esp_err_to_name(res));
+            free(card);
+            sd_failed = true;
+            return res;
+        }
+
+        res = sdmmc_host_init_slot(host.slot, &slot_config);
+        if (res != ESP_OK) {
+            ESP_LOGE(TAG, "SDMMC slot init failed: %s", esp_err_to_name(res));
+            sdcard_call_host_deinit(&host);
+            free(card);
+            sd_failed = true;
+            return res;
+        }
+
+        res = sdmmc_card_init(&host, card);
+        if (res != ESP_OK) {
+            ESP_LOGE(TAG, "SD card init failed: %s", esp_err_to_name(res));
+            sdcard_call_host_deinit(&host);
+            free(card);
+            sd_failed = true;
+            return res;
+        }
+
+        sd_card    = card;
+        sd_mounted = false;
+        ESP_LOGI(TAG, "SD card initialized (not mounted)");
+        return ESP_OK;
+    }
+
+    return ESP_ERR_NOT_SUPPORTED;
 }
 
 esp_err_t bsp_storage_mount(bsp_storage_type_t type, const char* mountpoint) {
@@ -165,7 +316,10 @@ esp_err_t bsp_storage_mount_advanced(bsp_storage_type_t type, const char* mountp
 
     if (type == BSP_STORAGE_TYPE_INTERNAL) {
         if (int_wl_handle != WL_INVALID_HANDLE) {
-            bsp_storage_unmount(BSP_STORAGE_TYPE_INTERNAL);
+            esp_err_t res = bsp_storage_unmount(BSP_STORAGE_TYPE_INTERNAL);
+            if (res != ESP_OK) {
+                return res;
+            }
         }
 
         esp_vfs_fat_mount_config_t mount_config = {
@@ -185,6 +339,7 @@ esp_err_t bsp_storage_mount_advanced(bsp_storage_type_t type, const char* mountp
             return res;
         }
 
+        int_mounted = true;
         ESP_LOGI(TAG, "Mounted internal FAT filesystem at '%s'", int_mount_point);
 
         return ESP_OK;
@@ -193,55 +348,23 @@ esp_err_t bsp_storage_mount_advanced(bsp_storage_type_t type, const char* mountp
     if (type == BSP_STORAGE_TYPE_SDCARD) {
         sd_failed = false;
         if (sd_card) {
-            bsp_storage_unmount(BSP_STORAGE_TYPE_SDCARD);
+            esp_err_t res = bsp_storage_unmount(BSP_STORAGE_TYPE_SDCARD);
+            if (res != ESP_OK) {
+                return res;
+            }
         }
 
         esp_vfs_fat_sdmmc_mount_config_t mount_config = {.format_if_mount_failed = format_if_mount_failed,
                                                          .max_files              = max_files,
                                                          .allocation_unit_size   = 16 * 1024};
 
-        ESP_LOGI(TAG, "Initializing SD card");
-
-        // Power cycle the SD card to ensure it's in a known state
-        // This prevents issues when the card was left in SDMMC mode from a previous session
-        esp_err_t res = reset_sd_card();
+        sdmmc_host_t        host;
+        sdmmc_slot_config_t slot_config;
+        esp_err_t           res = sdcard_prepare(&host, &slot_config);
         if (res != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to reset SD card");
             sd_failed = true;
             return res;
         }
-
-        sdmmc_host_t host    = SDMMC_HOST_DEFAULT();
-        host.slot            = SDMMC_HOST_SLOT_0;     // Use SLOT0 for native IOMUX pins
-        host.max_freq_khz    = SDMMC_FREQ_HIGHSPEED;  // 40MHz
-        host.pwr_ctrl_handle = sd_pwr_handle;
-#if SDCARD_WORKAROUND_HOSTED_DOES_SDMMC_HOST_INIT
-        // ESP-Hosted already owns the shared SDMMC host controller, so skip init. Don't set
-        // host.deinit: it shares a union with deinit_p, which must still release slot 0
-        // on unmount (the controller is kept while ESP-Hosted uses it).
-        host.init     = &sdmmc_host_init_noop;
-        host.deinit_p = &sdmmc_host_deinit_slot_hosted;
-#endif
-
-        if (sd_dma_buf == NULL) {
-            ESP_LOGI(TAG, "Allocating SD DMA buffer");
-            sd_dma_buf = heap_caps_malloc(512 * 4, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-            if (sd_dma_buf == NULL) {
-                ESP_LOGE(TAG, "Failed to allocate DMA buffer for SD card");
-                sd_failed = true;
-                return ESP_ERR_NO_MEM;
-            }
-        }
-        host.dma_aligned_buffer = sd_dma_buf;
-
-        sdmmc_slot_config_t slot_config = SDMMC_SLOT_CONFIG_DEFAULT();
-        slot_config.clk                 = GPIO_NUM_43;
-        slot_config.cmd                 = GPIO_NUM_44;
-        slot_config.d0                  = GPIO_NUM_39;
-        slot_config.d1                  = GPIO_NUM_40;
-        slot_config.d2                  = GPIO_NUM_41;
-        slot_config.d3                  = GPIO_NUM_42;
-        slot_config.width               = 4;  // 4-bit mode
 
         snprintf(sd_mount_point, sizeof(sd_mount_point), "%s", mountpoint);
 
@@ -257,6 +380,7 @@ esp_err_t bsp_storage_mount_advanced(bsp_storage_type_t type, const char* mountp
             return res;
         }
 
+        sd_mounted = true;
         ESP_LOGI(TAG, "Mounted SD at '%s'", sd_mount_point);
 
         return ESP_OK;
@@ -271,13 +395,25 @@ esp_err_t bsp_storage_unmount(bsp_storage_type_t type) {
             ESP_LOGI(TAG, "Already unmounted");
             return ESP_OK;
         }
-        esp_err_t res = esp_vfs_fat_spiflash_unmount_rw_wl(int_mount_point, int_wl_handle);
-        if (res != ESP_OK) {
-            ESP_LOGE(TAG, "Internal FAT unmount returned error: %s", esp_err_to_name(res));
-            return res;
+        if (int_mounted) {
+            // Unmounts the filesystem and the wear levelling layer
+            esp_err_t res = esp_vfs_fat_spiflash_unmount_rw_wl(int_mount_point, int_wl_handle);
+            if (res != ESP_OK) {
+                ESP_LOGE(TAG, "Internal FAT unmount returned error: %s", esp_err_to_name(res));
+                return res;
+            }
+            ESP_LOGI(TAG, "Internal FAT filesystem unmounted");
+        } else {
+            // Initialized without mounting: only unmount the wear levelling layer
+            esp_err_t res = wl_unmount(int_wl_handle);
+            if (res != ESP_OK) {
+                ESP_LOGE(TAG, "Internal FAT wear levelling unmount returned error: %s", esp_err_to_name(res));
+                return res;
+            }
+            ESP_LOGI(TAG, "Internal FAT partition deinitialized");
         }
-        ESP_LOGI(TAG, "Internal FAT filesystem unmounted");
         int_wl_handle = WL_INVALID_HANDLE;
+        int_mounted   = false;
         return ESP_OK;
     }
     if (type == BSP_STORAGE_TYPE_SDCARD) {
@@ -286,13 +422,22 @@ esp_err_t bsp_storage_unmount(bsp_storage_type_t type) {
             ESP_LOGI(TAG, "Already unmounted");
             return ESP_OK;
         }
-        esp_err_t res = esp_vfs_fat_sdcard_unmount(sd_mount_point, sd_card);
-        if (res != ESP_OK) {
-            ESP_LOGE(TAG, "SD card unmount returned error: %s", esp_err_to_name(res));
-            return res;
+        if (sd_mounted) {
+            // Unmounts the filesystem, deinitializes the SDMMC host and frees the card
+            esp_err_t res = esp_vfs_fat_sdcard_unmount(sd_mount_point, sd_card);
+            if (res != ESP_OK) {
+                ESP_LOGE(TAG, "SD card unmount returned error: %s", esp_err_to_name(res));
+                return res;
+            }
+            ESP_LOGI(TAG, "SD card unmounted");
+        } else {
+            // Initialized without mounting: only deinitialize the SDMMC host and free the card
+            sdcard_call_host_deinit(&sd_card->host);
+            free(sd_card);
+            ESP_LOGI(TAG, "SD card deinitialized");
         }
-        ESP_LOGI(TAG, "SD card unmounted");
-        sd_card = NULL;
+        sd_card    = NULL;
+        sd_mounted = false;
         return ESP_OK;
     }
     return ESP_ERR_NOT_SUPPORTED;
@@ -303,11 +448,11 @@ esp_err_t bsp_storage_get_mounted(bsp_storage_type_t type, bool* out_mounted) {
         return ESP_ERR_INVALID_ARG;
     }
     if (type == BSP_STORAGE_TYPE_INTERNAL) {
-        *out_mounted = (int_wl_handle != WL_INVALID_HANDLE);
+        *out_mounted = (int_wl_handle != WL_INVALID_HANDLE) && int_mounted;
         return ESP_OK;
     }
     if (type == BSP_STORAGE_TYPE_SDCARD) {
-        *out_mounted = (sd_card != NULL);
+        *out_mounted = (sd_card != NULL) && sd_mounted;
         return ESP_OK;
     }
     return ESP_ERR_NOT_SUPPORTED;
@@ -328,9 +473,31 @@ esp_err_t bsp_storage_get_mountpoint(bsp_storage_type_t type, char* out_mountpoi
     return ESP_ERR_NOT_SUPPORTED;
 }
 
+esp_err_t bsp_storage_get_sdcard_handle(sdmmc_card_t** out_card) {
+    if (out_card == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (sd_card == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    *out_card = sd_card;
+    return ESP_OK;
+}
+
+esp_err_t bsp_storage_get_internal_handle(wl_handle_t* out_handle) {
+    if (out_handle == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (int_wl_handle == WL_INVALID_HANDLE) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    *out_handle = int_wl_handle;
+    return ESP_OK;
+}
+
 esp_err_t bsp_storage_format(bsp_storage_type_t type) {
     if (type == BSP_STORAGE_TYPE_INTERNAL) {
-        if (int_wl_handle == WL_INVALID_HANDLE) {
+        if (int_wl_handle == WL_INVALID_HANDLE || !int_mounted) {
             return ESP_ERR_INVALID_STATE;
         }
         return esp_vfs_fat_spiflash_format_rw_wl(int_mount_point, "locfd");

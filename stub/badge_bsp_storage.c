@@ -15,6 +15,11 @@ bsp_storage_status_t __attribute__((weak)) bsp_storage_get_status(bsp_storage_ty
     return BSP_STORAGE_STATUS_NOT_SUPPORTED;
 }
 
+esp_err_t __attribute__((weak)) bsp_storage_initialize_without_mounting(bsp_storage_type_t type) {
+    (void)type;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
 esp_err_t __attribute__((weak)) bsp_storage_mount(bsp_storage_type_t type, const char* mountpoint) {
     (void)type;
     (void)mountpoint;
@@ -45,6 +50,16 @@ esp_err_t __attribute__((weak)) bsp_storage_get_mountpoint(bsp_storage_type_t ty
                                                            size_t max_length) {
     (void)out_mountpoint;
     (void)max_length;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t __attribute__((weak)) bsp_storage_get_sdcard_handle(sdmmc_card_t** out_card) {
+    (void)out_card;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t __attribute__((weak)) bsp_storage_get_internal_handle(wl_handle_t* out_handle) {
+    (void)out_handle;
     return ESP_ERR_NOT_SUPPORTED;
 }
 

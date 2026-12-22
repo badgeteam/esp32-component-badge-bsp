@@ -47,6 +47,7 @@ set(COMMON_BSP_REQUIREMENTS
     esp_driver_sdmmc
     sdmmc
     fatfs
+    wear_levelling
     vfs
     "esp_lcd"
     "ssd1619"

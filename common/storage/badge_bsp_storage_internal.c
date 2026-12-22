@@ -1,8 +1,9 @@
-// Board support package API: Hackaday Supercon 2025 badge implementation
-// SPDX-FileCopyrightText: 2025 Nicolai Electronics
+// Board support package API: generic storage implementation
+// SPDX-FileCopyrightText: 2026 Nicolai Electronics
 // SPDX-License-Identifier: MIT
 
-// This board has no SD card slot, only the internal FAT partition is supported
+// Used for every target that has no badge_bsp_storage.c of its own (see CMakeLists.txt).
+// Supports the internal FAT filesystem (wear levelled "locfd" data partition) only.
 
 #include <string.h>
 #include "bsp/storage.h"
@@ -12,6 +13,7 @@
 #include "esp_vfs_fat.h"
 
 #define MOUNT_POINT_STRING_LENGTH 32
+#define INTERNAL_PARTITION_LABEL  "locfd"
 
 static char const TAG[] = "BSP: storage";
 
@@ -24,8 +26,13 @@ esp_err_t bsp_storage_initialize(void) {
     return ESP_OK;
 }
 
+static esp_partition_t const* find_internal_partition(void) {
+    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_FAT, INTERNAL_PARTITION_LABEL);
+}
+
 bool bsp_storage_get_supported(bsp_storage_type_t type) {
-    return type == BSP_STORAGE_TYPE_INTERNAL;
+    // Internal storage is only available if the partition table contains the internal FAT partition
+    return (type == BSP_STORAGE_TYPE_INTERNAL) && (find_internal_partition() != NULL);
 }
 
 bsp_storage_status_t bsp_storage_get_status(bsp_storage_type_t type) {
@@ -33,7 +40,7 @@ bsp_storage_status_t bsp_storage_get_status(bsp_storage_type_t type) {
         return BSP_STORAGE_STATUS_NOT_SUPPORTED;
     }
     if (int_wl_handle == WL_INVALID_HANDLE) {
-        return BSP_STORAGE_STATUS_NOT_MOUNTED;
+        return (find_internal_partition() != NULL) ? BSP_STORAGE_STATUS_NOT_MOUNTED : BSP_STORAGE_STATUS_NOT_PRESENT;
     }
     return int_mounted ? BSP_STORAGE_STATUS_MOUNTED : BSP_STORAGE_STATUS_INITIALIZED;
 }
@@ -50,8 +57,7 @@ esp_err_t bsp_storage_initialize_without_mounting(bsp_storage_type_t type) {
         }
     }
 
-    const esp_partition_t* partition =
-        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_FAT, "locfd");
+    const esp_partition_t* partition = find_internal_partition();
     if (partition == NULL) {
         ESP_LOGE(TAG, "Internal FAT partition not found");
         return ESP_ERR_NOT_FOUND;
@@ -101,7 +107,8 @@ esp_err_t bsp_storage_mount_advanced(bsp_storage_type_t type, const char* mountp
 
     snprintf(int_mount_point, sizeof(int_mount_point), "%s", mountpoint);
 
-    esp_err_t res = esp_vfs_fat_spiflash_mount_rw_wl(int_mount_point, "locfd", &mount_config, &int_wl_handle);
+    esp_err_t res =
+        esp_vfs_fat_spiflash_mount_rw_wl(int_mount_point, INTERNAL_PARTITION_LABEL, &mount_config, &int_wl_handle);
     if (res != ESP_OK) {
         ESP_LOGE(TAG, "Failed to mount internal FAT filesystem: %s", esp_err_to_name(res));
         int_wl_handle = WL_INVALID_HANDLE;
@@ -186,5 +193,5 @@ esp_err_t bsp_storage_format(bsp_storage_type_t type) {
     if (int_wl_handle == WL_INVALID_HANDLE || !int_mounted) {
         return ESP_ERR_INVALID_STATE;
     }
-    return esp_vfs_fat_spiflash_format_rw_wl(int_mount_point, "locfd");
+    return esp_vfs_fat_spiflash_format_rw_wl(int_mount_point, INTERNAL_PARTITION_LABEL);
 }

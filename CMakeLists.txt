@@ -94,6 +94,10 @@ if (NOT DEFINED BSP_SRCS)
     file(GLOB BSP_SRCS
         "targets/${BSP_TARGET}/*.c"
     )
+    # Targets without their own storage implementation use the generic one (internal FAT partition only)
+    if (NOT EXISTS "${CMAKE_CURRENT_LIST_DIR}/targets/${BSP_TARGET}/badge_bsp_storage.c")
+        list(APPEND BSP_SRCS "common/storage/badge_bsp_storage_internal.c")
+    endif()
 endif()
 
 if (NOT DEFINED COMMON_BSP_SRCS)

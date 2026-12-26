@@ -39,5 +39,8 @@ menu "Badge.Team BSP"
 		config BSP_TARGET_WHY2025
 			bool "WHY2025 badge"
 
+		config BSP_TARGET_CDC_BADGE
+			bool "RIAT CDC badge"
+
 	endchoice
 endmenu

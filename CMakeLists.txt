@@ -27,6 +27,8 @@ elseif(CONFIG_BSP_TARGET_HACKADAY2025)
     set(BSP_TARGET "hackaday2025")
 elseif(CONFIG_BSP_TARGET_WHY2025)
     set(BSP_TARGET "why2025")
+elseif(CONFIG_BSP_TARGET_CDC_BADGE)
+    set(BSP_TARGET "cdc-badge")
 
 ## Other devices
 elseif(CONFIG_BSP_TARGET_HELTECV3)
@@ -74,6 +76,7 @@ set(ESP32P4_BSP_REQUIREMENTS
 # BSP requirements only used on for ESP32-S3 targets
 set(ESP32S3_BSP_REQUIREMENTS
     "esp_driver_usb_serial_jtag"
+    "esp_driver_ledc"
 )
 
 # -------------------------

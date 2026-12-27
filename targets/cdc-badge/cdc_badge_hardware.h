@@ -5,11 +5,10 @@
 // Pin assignments are taken from the KiCad schematic of the CDC badge
 // (https://github.com/riatlabs/cdc-badge, cdc-badge/cdc-badge.kicad_sch).
 //
-// WARNING: the BQ25895 charger defaults to a 2048 mA fast charge current, which
-// exceeds the rating of the 1200 mAh LiPo battery supplied with the badge. Until
-// the BQ25895 support of this target configures the charger on every boot (and
-// disables or services its I2C watchdog), the firmware does NOT limit the charge
-// current. See CDC.md in the launcher repository.
+// The BQ25895 charger defaults to a 2048 mA fast charge current, which exceeds the
+// rating of the 1200 mAh LiPo battery supplied with the badge. badge_bsp_power.c
+// configures the charger at every boot, before any other subsystem, and restores the
+// configuration when the charger loses it.
 
 #pragma once
 
@@ -54,6 +53,22 @@
 #define BSP_BQ25895_I2C_ADDRESS 0x6A
 #define BSP_BQ25895_INT_PIN     GPIO_NUM_39  // Active low, 10k external pull-up
 #define BSP_BQ25895_DSEL_PIN    GPIO_NUM_21  // Low while the charger runs D+/D- detection, 10k pull-up
+
+// BQ25895 charger configuration
+#define BSP_CHARGER_CURRENT_MA         1024  // Fast charge current, 0.85 C for the 1200 mAh cell; also the API maximum
+#define BSP_CHARGER_CURRENT_DERATED_MA 512   // Fast charge current outside the board temperature band below
+#define BSP_CHARGER_VOLTAGE_MV         4208  // Charge voltage (chip default, standard 4.2 V LiPo)
+#define BSP_CHARGER_SYS_MIN_MV         3300  // Minimum system voltage
+#define BSP_CHARGER_INPUT_LIMIT_MA     500   // USB 2.0 port budget; R11 (220 ohm) on ILIM caps the input at ~1.6 A
+
+// Board temperature band for the full charge current, as TS voltage in 0.001 % of REGN.
+// TS network: R7 5.1k to REGN, R19 30k parallel to TH2 (10k NTC, B57332V5103F360, B 3435 K)
+// to GND. A lower ratio means a warmer board. Derating starts at ENTER and ends at LEAVE.
+// The charger itself suspends charging below ~3 degrees C (VLTF) and above ~45 degrees C (VTCO).
+#define BSP_CHARGER_TS_WARM_ENTER 48650  // 40 degrees C
+#define BSP_CHARGER_TS_WARM_LEAVE 50120  // 38 degrees C
+#define BSP_CHARGER_TS_COLD_ENTER 69110  // 10 degrees C
+#define BSP_CHARGER_TS_COLD_LEAVE 67950  // 12 degrees C
 
 // Buttons
 #define BSP_GPIO_BTN_FLASH \

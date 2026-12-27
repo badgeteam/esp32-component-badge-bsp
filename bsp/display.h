@@ -48,6 +48,16 @@ typedef enum {
     BSP_DISPLAY_ROTATION_270,
 } bsp_display_rotation_t;
 
+/// @brief Refresh mode for e-paper displays
+/// @details Trades update speed against image quality. A display driver that lacks a mode uses the closest mode
+///          it has, and displays without a refresh mode (LCD panels) don't implement the refresh mode functions.
+typedef enum {
+    BSP_DISPLAY_REFRESH_MODE_AUTO = 0,  // Driver decides: quick updates, with a cleaning refresh now and then
+    BSP_DISPLAY_REFRESH_MODE_PARTIAL,   // Quickest: drives only the changed pixels, no flashing, ghosting builds up
+    BSP_DISPLAY_REFRESH_MODE_FAST,      // Clears most ghosting with a short refresh (a single flash)
+    BSP_DISPLAY_REFRESH_MODE_FULL,      // Clears all ghosting with the full refresh waveform (several flashes)
+} bsp_display_refresh_mode_t;
+
 /// @brief Tearing effect pin modi
 /// @details Mode of tearing effect pin of display
 typedef enum {
@@ -131,6 +141,32 @@ bool bsp_display_get_busy(void);
 /// @brief Interrupt threads waiting on the bsp_display_wait function
 /// @return ESP-IDF error code
 esp_err_t bsp_display_interrupt(void);
+
+/// @brief Set the refresh mode for all following frames (e-paper displays)
+/// @param mode Refresh mode, BSP_DISPLAY_REFRESH_MODE_AUTO is the default
+/// @return ESP-IDF error code
+///          - ESP_OK if the mode was set
+///          - ESP_ERR_INVALID_ARG if the mode is invalid
+///          - ESP_ERR_NOT_SUPPORTED if the display has no refresh modes
+esp_err_t bsp_display_set_refresh_mode(bsp_display_refresh_mode_t mode);
+
+/// @brief Get the refresh mode set with bsp_display_set_refresh_mode (e-paper displays)
+/// @param out_mode Refresh mode output
+/// @return ESP-IDF error code
+///          - ESP_OK if the mode was read
+///          - ESP_ERR_NOT_SUPPORTED if the display has no refresh modes
+esp_err_t bsp_display_get_refresh_mode(bsp_display_refresh_mode_t* out_mode);
+
+/// @brief Set the refresh mode for the next frame only (e-paper displays)
+/// @details Use this when the whole screen changes, for example BSP_DISPLAY_REFRESH_MODE_FULL when an application
+///          starts. The frame after it uses the mode set with bsp_display_set_refresh_mode again. Drivers may keep a
+///          stronger pending refresh, such as the full refresh of the first frame after initialization.
+/// @param mode Refresh mode
+/// @return ESP-IDF error code
+///          - ESP_OK if the mode was set
+///          - ESP_ERR_INVALID_ARG if the mode is invalid
+///          - ESP_ERR_NOT_SUPPORTED if the display has no refresh modes
+esp_err_t bsp_display_set_next_refresh_mode(bsp_display_refresh_mode_t mode);
 
 /// @brief Get framebuffer pointer
 /// @return ESP-IDF error code

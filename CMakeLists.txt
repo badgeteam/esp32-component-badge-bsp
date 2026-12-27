@@ -77,6 +77,9 @@ set(ESP32P4_BSP_REQUIREMENTS
 set(ESP32S3_BSP_REQUIREMENTS
     "esp_driver_usb_serial_jtag"
     "esp_driver_ledc"
+    "nicolaielectronics__tca9535"
+    "nicolaielectronics__bq25895"
+    "nicolaielectronics__ssd1680"
 )
 
 # -------------------------

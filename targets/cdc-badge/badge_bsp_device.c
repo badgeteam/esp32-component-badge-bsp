@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "bsp/device.h"
+#include "cdc_badge_power.h"
 #include "esp_err.h"
 #include "esp_log.h"
 
@@ -15,11 +16,12 @@ static char const device_name[]         = "CDC badge";
 static char const device_manufacturer[] = "RIAT Institute";
 
 esp_err_t bsp_device_initialize_custom(void) {
-    // TODO: configure the BQ25895 charger here, before anything else: limit the fast charge
-    // current, set the minimum system voltage, disable the I2C watchdog and disable automatic
-    // D+/D- detection. This needs a BQ25895 driver, which this target does not have yet.
-    ESP_LOGW(TAG, "BQ25895 charger is not configured: charge current is NOT limited");
-    return ESP_OK;
+    // The charger first: until it is configured it charges the battery with 2048 mA
+    esp_err_t res = cdc_badge_charger_initialize();
+    if (res != ESP_OK) {
+        ESP_LOGE(TAG, "BQ25895 charger is not configured: charge current is NOT limited");
+    }
+    return res;
 }
 
 esp_err_t bsp_device_get_name(char* output, uint8_t buffer_length) {

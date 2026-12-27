@@ -64,6 +64,21 @@ esp_err_t __attribute__((weak)) bsp_display_interrupt(void) {
     return ESP_OK;
 }
 
+esp_err_t __attribute__((weak)) bsp_display_set_refresh_mode(bsp_display_refresh_mode_t mode) {
+    (void)mode;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t __attribute__((weak)) bsp_display_get_refresh_mode(bsp_display_refresh_mode_t* out_mode) {
+    (void)out_mode;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t __attribute__((weak)) bsp_display_set_next_refresh_mode(bsp_display_refresh_mode_t mode) {
+    (void)mode;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
 esp_err_t __attribute__((weak)) bsp_display_get_vcom(uint8_t* out_vcom) {
     return ESP_ERR_NOT_SUPPORTED;
 }

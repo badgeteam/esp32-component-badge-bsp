@@ -37,7 +37,7 @@ static ssd1619_t epaper = {
     .screen_width          = BSP_EPAPER_WIDTH,
     .screen_height         = BSP_EPAPER_HEIGHT,
 };
-static ssd1619_lut_t cur_lut = lut_1s;
+static ssd1619_lut_t cur_lut = lut_1s;  // The LUT applied at start-up
 
 static esp_err_t bsp_display_initialize_epaper_lut() {
     esp_err_t res = ESP_OK;
@@ -70,7 +70,7 @@ esp_err_t bsp_display_initialize(const bsp_display_configuration_t* configuratio
     ESP_RETURN_ON_ERROR(spi_bus_initialize(BSP_EPAPER_SPI_BUS, &spi_bus_config, SPI_DMA_CH_AUTO), TAG,
                         "Failed to initialise the SPI bus");
     ESP_RETURN_ON_ERROR(ssd1619_init(&epaper), TAG, "Failed to initialize e-paper display");
-    ESP_RETURN_ON_ERROR(ssd1619_apply_lut(&epaper, lut_900ms, 20), TAG, "Failed to apply e-paper LUT");
+    ESP_RETURN_ON_ERROR(ssd1619_apply_lut(&epaper, cur_lut, 20), TAG, "Failed to apply e-paper LUT");
     return ESP_OK;
 }
 

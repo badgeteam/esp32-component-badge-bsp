@@ -145,7 +145,7 @@ esp_err_t bsp_gpio_buttons_create(bsp_gpio_buttons_config_t const* config, bsp_g
     ESP_GOTO_ON_FALSE(handle->buttons != NULL, ESP_ERR_NO_MEM, error, TAG, "Failed to allocate memory");
     handle->num_buttons = config->num_buttons;
 
-    uint32_t debounce_ms = config->debounce_ms ? config->debounce_ms : BSP_GPIO_BUTTONS_DEFAULT_DEBOUNCE_MS;
+    uint32_t debounce_ms   = config->debounce_ms ? config->debounce_ms : BSP_GPIO_BUTTONS_DEFAULT_DEBOUNCE_MS;
     handle->debounce_ticks = pdMS_TO_TICKS(debounce_ms);
     if (handle->debounce_ticks < 1) {
         handle->debounce_ticks = 1;

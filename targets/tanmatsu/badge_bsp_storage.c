@@ -145,18 +145,13 @@ bsp_storage_status_t bsp_storage_get_status(bsp_storage_type_t type) {
             }
             return int_mounted ? BSP_STORAGE_STATUS_MOUNTED : BSP_STORAGE_STATUS_INITIALIZED;
         case BSP_STORAGE_TYPE_SDCARD:
-            if (get_sd_inserted()) {
-                if (sd_failed) {
-                    return BSP_STORAGE_STATUS_ERROR;
-                }
-                if (sd_card == NULL) {
-                    return BSP_STORAGE_STATUS_NOT_MOUNTED;
-                }
+            if (sd_card != NULL) {
                 return sd_mounted ? BSP_STORAGE_STATUS_MOUNTED : BSP_STORAGE_STATUS_INITIALIZED;
-            } else {
+            }
+            if (!get_sd_inserted()) {
                 return BSP_STORAGE_STATUS_NOT_PRESENT;
             }
-            break;
+            return sd_failed ? BSP_STORAGE_STATUS_ERROR : BSP_STORAGE_STATUS_NOT_MOUNTED;
         default:
             break;
     }

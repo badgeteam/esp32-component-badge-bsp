@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "bsp/display.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -16,6 +17,8 @@ typedef enum _bsp_input_event_type {
     INPUT_EVENT_TYPE_KEYBOARD   = 2,  // Keyboard: ASCII/UTF-8
     INPUT_EVENT_TYPE_ACTION     = 3,  // Other actions (e.g. power button)
     INPUT_EVENT_TYPE_SCANCODE   = 4,  // Keyboard: PC scancodes
+    INPUT_EVENT_TYPE_TOUCH      = 5,  // Touch screen: raw touch points (off by default, see bsp_input_set_touch_events)
+    INPUT_EVENT_TYPE_GESTURE    = 6,  // Touch screen: gestures of the primary touch point
     INPUT_EVENT_TYPE_LAST,
 } bsp_input_event_type_t;
 
@@ -247,6 +250,53 @@ typedef struct _bsp_input_event_args_scancode {
     bsp_input_scancode_t scancode;
 } bsp_input_event_args_scancode_t;
 
+typedef enum _bsp_input_touch_state {
+    BSP_INPUT_TOUCH_STATE_DOWN = 0,  // The point touched down
+    BSP_INPUT_TOUCH_STATE_MOVE = 1,  // The point moved
+    BSP_INPUT_TOUCH_STATE_UP   = 2,  // The point was lifted
+} bsp_input_touch_state_t;
+
+// Gestures of the primary touch point: the first point to touch down while no other point is down. Other points are
+// ignored. Every gesture starts with PRESS and ends with exactly one of TAP, LONG_PRESS or SCROLL_END.
+typedef enum _bsp_input_gesture {
+    BSP_INPUT_GESTURE_PRESS      = 0,  // The primary point touched down
+    BSP_INPUT_GESTURE_HOLD       = 1,  // Held for the long press time within the slop, not released yet
+    BSP_INPUT_GESTURE_TAP        = 2,  // Released within the slop before the long press time
+    BSP_INPUT_GESTURE_LONG_PRESS = 3,  // Released within the slop after the long press time
+    BSP_INPUT_GESTURE_SCROLL     = 4,  // Moved one or more scroll steps, after leaving the slop
+    BSP_INPUT_GESTURE_SCROLL_END = 5,  // Released after leaving the slop
+} bsp_input_gesture_t;
+
+// The direction the finger moved in
+typedef enum _bsp_input_gesture_direction {
+    BSP_INPUT_GESTURE_DIRECTION_NONE  = 0,
+    BSP_INPUT_GESTURE_DIRECTION_UP    = 1,
+    BSP_INPUT_GESTURE_DIRECTION_DOWN  = 2,
+    BSP_INPUT_GESTURE_DIRECTION_LEFT  = 3,
+    BSP_INPUT_GESTURE_DIRECTION_RIGHT = 4,
+} bsp_input_gesture_direction_t;
+
+// The enum fields of the touch and gesture events are stored as uint8_t: the size of the event union is shared with
+// the application API and must not grow.
+
+typedef struct _bsp_input_event_args_touch {
+    uint8_t  id;     // Identifies the point from DOWN to UP
+    uint8_t  state;  // bsp_input_touch_state_t
+    uint16_t x;
+    uint16_t y;
+    uint16_t strength;
+} bsp_input_event_args_touch_t;
+
+typedef struct _bsp_input_event_args_gesture {
+    uint8_t  gesture;    // bsp_input_gesture_t
+    uint8_t  direction;  // bsp_input_gesture_direction_t, for SCROLL only
+    uint16_t steps;      // Number of scroll steps, for SCROLL only
+    uint16_t x;          // Release location for TAP, LONG_PRESS and SCROLL_END, current location otherwise
+    uint16_t y;
+    uint16_t start_x;  // Location where the primary point touched down
+    uint16_t start_y;
+} bsp_input_event_args_gesture_t;
+
 typedef struct _bsp_input_event {
     bsp_input_event_type_t type;
     union {
@@ -254,8 +304,26 @@ typedef struct _bsp_input_event {
         bsp_input_event_args_keyboard_t   args_keyboard;
         bsp_input_event_args_action_t     args_action;
         bsp_input_event_args_scancode_t   args_scancode;
+        bsp_input_event_args_touch_t      args_touch;
+        bsp_input_event_args_gesture_t    args_gesture;
     };
 } bsp_input_event_t;
+
+typedef struct _bsp_input_touch_info {
+    uint16_t width;       // Touch coordinates range from 0 to width - 1, after the touch rotation
+    uint16_t height;      // Touch coordinates range from 0 to height - 1, after the touch rotation
+    uint8_t  max_points;  // Maximum number of simultaneous touch points
+} bsp_input_touch_info_t;
+
+typedef struct _bsp_input_gesture_config {
+    uint16_t tap_slop_px;     // Distance the primary point may move from where it touched down and stay a tap
+    uint16_t long_press_ms;   // Time the primary point must be held before a release is a long press
+    uint16_t scroll_step_px;  // Distance along the scroll axis per scroll step
+} bsp_input_gesture_config_t;
+
+// Touch events that are sent to the input queue
+#define BSP_INPUT_TOUCH_EVENTS_GESTURES (1 << 0)  // INPUT_EVENT_TYPE_GESTURE (default)
+#define BSP_INPUT_TOUCH_EVENTS_RAW      (1 << 1)  // INPUT_EVENT_TYPE_TOUCH
 
 /// @brief Get the queue handle for the input event queue
 /// @return ESP-IDF error code
@@ -286,9 +354,40 @@ esp_err_t bsp_input_read_scancode(bsp_input_scancode_t key, bool* out_state);
 esp_err_t bsp_input_read_action(bsp_input_action_type_t action, bool* out_state);
 
 /// @brief Read the current state of the touch panel
-/// @return ESP-IDF error code
+/// @details Coordinates are rotated like those of the touch events, see bsp_input_set_touch_rotation()
+/// @return ESP-IDF error code, ESP_ERR_NOT_SUPPORTED if the device has no (working) touch panel
 esp_err_t bsp_input_get_touch_coordinates(uint16_t* out_x, uint16_t* out_y, uint16_t* out_strength, uint8_t* out_count,
                                           uint8_t max_count);
+
+/// @brief Get the coordinate range and number of points of the touch panel
+/// @return ESP-IDF error code, ESP_ERR_NOT_SUPPORTED if the device has no (working) touch panel
+esp_err_t bsp_input_get_touch_info(bsp_input_touch_info_t* out_info);
+
+/// @brief Select the touch events sent to the input queue
+/// @param mask BSP_INPUT_TOUCH_EVENTS_* flags, BSP_INPUT_TOUCH_EVENTS_GESTURES by default
+/// @return ESP-IDF error code, ESP_ERR_NOT_SUPPORTED if the device has no (working) touch panel
+esp_err_t bsp_input_set_touch_events(uint32_t mask);
+
+/// @brief Get the touch events sent to the input queue
+/// @return ESP-IDF error code, ESP_ERR_NOT_SUPPORTED if the device has no (working) touch panel
+esp_err_t bsp_input_get_touch_events(uint32_t* out_mask);
+
+/// @brief Set the thresholds of the gesture detection
+/// @return ESP-IDF error code, ESP_ERR_NOT_SUPPORTED if the device has no (working) touch panel
+esp_err_t bsp_input_set_gesture_config(const bsp_input_gesture_config_t* config);
+
+/// @brief Get the thresholds of the gesture detection
+/// @return ESP-IDF error code, ESP_ERR_NOT_SUPPORTED if the device has no (working) touch panel
+esp_err_t bsp_input_get_gesture_config(bsp_input_gesture_config_t* out_config);
+
+/// @brief Set the rotation applied to touch coordinates, before gestures are detected
+/// @details Defaults to bsp_display_get_default_rotation(), the rotation of the display contents
+/// @return ESP-IDF error code, ESP_ERR_NOT_SUPPORTED if the device has no (working) touch panel
+esp_err_t bsp_input_set_touch_rotation(bsp_display_rotation_t rotation);
+
+/// @brief Get the rotation applied to touch coordinates
+/// @return ESP-IDF error code, ESP_ERR_NOT_SUPPORTED if the device has no (working) touch panel
+esp_err_t bsp_input_get_touch_rotation(bsp_display_rotation_t* out_rotation);
 
 // ============================================
 // Input Hook System

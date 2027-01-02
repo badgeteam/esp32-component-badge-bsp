@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "badge_bsp_gpio_buttons.h"
+#include "badge_bsp_touch.h"
 #include "bsp/display.h"
 #include "bsp/i2c.h"
 #include "bsp/input.h"
@@ -184,6 +185,34 @@ error:
     return ret;
 }
 
+static esp_err_t touch_read(void* ctx, bsp_touch_point_t* points, uint8_t* out_count, uint8_t max_count) {
+    esp_lcd_touch_handle_t handle = (esp_lcd_touch_handle_t)ctx;
+
+    bsp_i2c_primary_bus_claim();
+    esp_err_t res = esp_lcd_touch_read_data(handle);
+    bsp_i2c_primary_bus_release();
+    if (res != ESP_OK) {
+        return res;
+    }
+
+    esp_lcd_touch_point_data_t data[CONFIG_ESP_LCD_TOUCH_MAX_POINTS];
+    uint8_t limit = max_count < CONFIG_ESP_LCD_TOUCH_MAX_POINTS ? max_count : CONFIG_ESP_LCD_TOUCH_MAX_POINTS;
+    uint8_t count = 0;
+    res           = esp_lcd_touch_get_data(handle, data, &count, limit);
+    if (res != ESP_OK) {
+        return res;
+    }
+
+    for (uint8_t i = 0; i < count; i++) {
+        points[i].id       = data[i].track_id;
+        points[i].x        = data[i].x;
+        points[i].y        = data[i].y;
+        points[i].strength = data[i].strength;
+    }
+    *out_count = count;
+    return ESP_OK;
+}
+
 static esp_err_t touch_initialize(void) {
     i2c_master_bus_handle_t i2c_bus = NULL;
     ESP_RETURN_ON_ERROR(bsp_i2c_primary_bus_get_handle(&i2c_bus), TAG, "Failed to get I2C bus");
@@ -209,6 +238,22 @@ static esp_err_t touch_initialize(void) {
     bsp_i2c_primary_bus_release();
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to initialize GT1151: %s", esp_err_to_name(ret));
+        esp_lcd_panel_io_del(touch_io);
+        touch_io     = NULL;
+        touch_handle = NULL;
+        return ret;
+    }
+
+    bsp_touch_config_t engine_config = {
+        .read          = touch_read,
+        .read_ctx      = touch_handle,
+        .native_width  = display_h_res,
+        .native_height = display_v_res,
+        .max_points    = CONFIG_ESP_LCD_TOUCH_MAX_POINTS,
+    };
+    ret = bsp_touch_create(&engine_config);
+    if (ret != ESP_OK) {
+        esp_lcd_touch_del(touch_handle);
         esp_lcd_panel_io_del(touch_io);
         touch_io     = NULL;
         touch_handle = NULL;
@@ -289,41 +334,5 @@ esp_err_t bsp_input_read_navigation_key(bsp_input_navigation_key_t key, bool* ou
     if (bsp_gpio_buttons_read_navigation_key(gpio_buttons, key, out_state) != ESP_OK) {
         return ESP_ERR_NOT_SUPPORTED;
     }
-    return ESP_OK;
-}
-
-esp_err_t bsp_input_get_touch_coordinates(uint16_t* out_x, uint16_t* out_y, uint16_t* out_strength, uint8_t* out_count,
-                                          uint8_t max_count) {
-    if (out_x == NULL || out_y == NULL || out_count == NULL || max_count == 0) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    *out_count = 0;
-    if (touch_handle == NULL) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    bsp_i2c_primary_bus_claim();
-    esp_err_t res = esp_lcd_touch_read_data(touch_handle);
-    bsp_i2c_primary_bus_release();
-    if (res != ESP_OK) {
-        return res;
-    }
-
-    esp_lcd_touch_point_data_t points[CONFIG_ESP_LCD_TOUCH_MAX_POINTS];
-    uint8_t limit = max_count < CONFIG_ESP_LCD_TOUCH_MAX_POINTS ? max_count : CONFIG_ESP_LCD_TOUCH_MAX_POINTS;
-    uint8_t count = 0;
-    res           = esp_lcd_touch_get_data(touch_handle, points, &count, limit);
-    if (res != ESP_OK) {
-        return res;
-    }
-
-    for (uint8_t i = 0; i < count; i++) {
-        out_x[i] = points[i].x;
-        out_y[i] = points[i].y;
-        if (out_strength != NULL) {
-            out_strength[i] = points[i].strength;
-        }
-    }
-    *out_count = count;
     return ESP_OK;
 }

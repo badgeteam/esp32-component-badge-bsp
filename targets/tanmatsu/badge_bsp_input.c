@@ -30,6 +30,8 @@ static char     key_repeat_ascii     = '\0';
 static char     key_repeat_utf8[5]   = {0};
 static uint32_t key_repeat_modifiers = 0;
 
+static uint32_t active_modifiers = 0;  // Modifier state of the keyboard, sent with scancode events
+
 static bsp_gpio_buttons_handle_t gpio_buttons = NULL;
 
 // The volume down button is connected to a GPIO of the ESP32-P4 (the other keys are read by the coprocessor).
@@ -87,8 +89,9 @@ static void send_action_event(bsp_input_action_type_t action, bool state) {
 
 static void send_scancode_event(bsp_input_scancode_t scancode, bool state) {
     bsp_input_event_t event = {
-        .type                   = INPUT_EVENT_TYPE_SCANCODE,
-        .args_scancode.scancode = scancode | (state ? 0 : BSP_INPUT_SCANCODE_RELEASE_MODIFIER),
+        .type                    = INPUT_EVENT_TYPE_SCANCODE,
+        .args_scancode.scancode  = scancode | (state ? 0 : BSP_INPUT_SCANCODE_RELEASE_MODIFIER),
+        .args_scancode.modifiers = active_modifiers,
     };
     // Offer to hooks first; if consumed, don't queue
     if (!bsp_input_hooks_process(&event)) {
@@ -161,6 +164,7 @@ void bsp_internal_coprocessor_keyboard_callback(tanmatsu_coprocessor_handle_t ha
     if (keys->key_fn) {
         modifiers |= BSP_INPUT_MODIFIER_FUNCTION;
     }
+    active_modifiers = modifiers;
 
     // Navigation keys
     for (uint8_t i = 0; i < TANMATSU_COPROCESSOR_KEYBOARD_NUM_REGS; i++) {

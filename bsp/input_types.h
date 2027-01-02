@@ -244,6 +244,7 @@ typedef struct _bsp_input_event_args_action {
 
 typedef struct _bsp_input_event_args_scancode {
     bsp_input_scancode_t scancode;
+    uint32_t             modifiers;
 } bsp_input_event_args_scancode_t;
 
 typedef enum _bsp_input_touch_state {

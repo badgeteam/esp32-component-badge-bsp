@@ -153,8 +153,9 @@ static void send_action_event(bsp_input_action_type_t action, bool state) {
 
 static void send_scancode_event(bsp_input_scancode_t scancode, bool state) {
     bsp_input_event_t event = {
-        .type                   = INPUT_EVENT_TYPE_SCANCODE,
-        .args_scancode.scancode = scancode | (state ? 0 : BSP_INPUT_SCANCODE_RELEASE_MODIFIER),
+        .type                    = INPUT_EVENT_TYPE_SCANCODE,
+        .args_scancode.scancode  = scancode | (state ? 0 : BSP_INPUT_SCANCODE_RELEASE_MODIFIER),
+        .args_scancode.modifiers = active_modifiers,
     };
     // Offer to hooks first; if consumed, don't queue
     if (!bsp_input_hooks_process(&event)) {

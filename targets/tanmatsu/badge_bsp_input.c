@@ -49,6 +49,39 @@ static bsp_gpio_button_t const gpio_button_config[] = {
 
 static tanmatsu_coprocessor_keys_t current_keys = {0};
 
+typedef enum {
+    ARROW_KEY_UP,
+    ARROW_KEY_LEFT,
+    ARROW_KEY_DOWN,
+    ARROW_KEY_RIGHT,
+    ARROW_KEY_COUNT,
+} arrow_key_t;
+
+typedef struct {
+    bsp_input_scancode_t       scancode;
+    bsp_input_navigation_key_t navigation_key;
+} key_codes_t;
+
+typedef struct {
+    key_codes_t normal;  // Codes sent by the key
+    key_codes_t fn;      // Codes sent by the key when it is pressed while the function key is held
+} arrow_key_codes_t;
+
+static arrow_key_codes_t const arrow_key_codes[ARROW_KEY_COUNT] = {
+    [ARROW_KEY_UP]    = {{BSP_INPUT_SCANCODE_ESCAPED_GREY_UP, BSP_INPUT_NAVIGATION_KEY_UP},
+                         {BSP_INPUT_SCANCODE_ESCAPED_GREY_PGUP, BSP_INPUT_NAVIGATION_KEY_PGUP}},
+    [ARROW_KEY_LEFT]  = {{BSP_INPUT_SCANCODE_ESCAPED_GREY_LEFT, BSP_INPUT_NAVIGATION_KEY_LEFT},
+                         {BSP_INPUT_SCANCODE_ESCAPED_GREY_HOME, BSP_INPUT_NAVIGATION_KEY_HOME}},
+    [ARROW_KEY_DOWN]  = {{BSP_INPUT_SCANCODE_ESCAPED_GREY_DOWN, BSP_INPUT_NAVIGATION_KEY_DOWN},
+                         {BSP_INPUT_SCANCODE_ESCAPED_GREY_PGDN, BSP_INPUT_NAVIGATION_KEY_PGDN}},
+    [ARROW_KEY_RIGHT] = {{BSP_INPUT_SCANCODE_ESCAPED_GREY_RIGHT, BSP_INPUT_NAVIGATION_KEY_RIGHT},
+                         {BSP_INPUT_SCANCODE_ESCAPED_GREY_END, BSP_INPUT_NAVIGATION_KEY_END}},
+};
+
+// Whether each arrow key was pressed while the function key was held. Kept until the key is released, so that the
+// release sends the same codes as the press even when the function key is released first.
+static bool arrow_key_fn[ARROW_KEY_COUNT] = {0};
+
 static void send_navigation_event(bsp_input_navigation_key_t key, bool state, uint32_t modifiers) {
     bsp_input_event_t event = {
         .type                      = INPUT_EVENT_TYPE_NAVIGATION,
@@ -97,6 +130,56 @@ static void send_scancode_event(bsp_input_scancode_t scancode, bool state) {
     if (!bsp_input_hooks_process(&event)) {
         xQueueSend(event_queue, &event, 0);
     }
+}
+
+static bool arrow_key_pressed(arrow_key_t arrow) {
+    switch (arrow) {
+        case ARROW_KEY_UP:
+            return current_keys.key_up;
+        case ARROW_KEY_LEFT:
+            return current_keys.key_left;
+        case ARROW_KEY_DOWN:
+            return current_keys.key_down;
+        case ARROW_KEY_RIGHT:
+            return current_keys.key_right;
+        default:
+            return false;
+    }
+}
+
+static key_codes_t const* arrow_key_current_codes(arrow_key_t arrow) {
+    return arrow_key_fn[arrow] ? &arrow_key_codes[arrow].fn : &arrow_key_codes[arrow].normal;
+}
+
+// Arrow keys send page up, home, page down and end when pressed while the function key is held
+static void handle_arrow_key(arrow_key_t arrow, bool curr_state, bool prev_state, uint32_t modifiers) {
+    if (curr_state == prev_state) {
+        return;
+    }
+    if (curr_state) {
+        arrow_key_fn[arrow] = (modifiers & BSP_INPUT_MODIFIER_FUNCTION) != 0;
+    }
+    key_codes_t const* codes = arrow_key_current_codes(arrow);
+    send_scancode_event(codes->scancode, curr_state);
+    send_navigation_event(codes->navigation_key, curr_state, modifiers);
+}
+
+static bool arrow_key_read_scancode(bsp_input_scancode_t scancode) {
+    for (arrow_key_t arrow = 0; arrow < ARROW_KEY_COUNT; arrow++) {
+        if (arrow_key_pressed(arrow) && arrow_key_current_codes(arrow)->scancode == scancode) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool arrow_key_read_navigation_key(bsp_input_navigation_key_t key) {
+    for (arrow_key_t arrow = 0; arrow < ARROW_KEY_COUNT; arrow++) {
+        if (arrow_key_pressed(arrow) && arrow_key_current_codes(arrow)->navigation_key == key) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static void handle_keyboard_text_entry(bool curr_state, bool prev_state, char ascii, char ascii_shift, char const* utf8,
@@ -222,22 +305,10 @@ void bsp_internal_coprocessor_keyboard_callback(tanmatsu_coprocessor_handle_t ha
         send_scancode_event(BSP_INPUT_SCANCODE_ENTER, keys->key_return);
         send_navigation_event(BSP_INPUT_NAVIGATION_KEY_RETURN, keys->key_return, modifiers);
     }
-    if (keys->key_up != prev_keys->key_up) {
-        send_scancode_event(BSP_INPUT_SCANCODE_ESCAPED_GREY_UP, keys->key_up);
-        send_navigation_event(BSP_INPUT_NAVIGATION_KEY_UP, keys->key_up, modifiers);
-    }
-    if (keys->key_left != prev_keys->key_left) {
-        send_scancode_event(BSP_INPUT_SCANCODE_ESCAPED_GREY_LEFT, keys->key_left);
-        send_navigation_event(BSP_INPUT_NAVIGATION_KEY_LEFT, keys->key_left, modifiers);
-    }
-    if (keys->key_down != prev_keys->key_down) {
-        send_scancode_event(BSP_INPUT_SCANCODE_ESCAPED_GREY_DOWN, keys->key_down);
-        send_navigation_event(BSP_INPUT_NAVIGATION_KEY_DOWN, keys->key_down, modifiers);
-    }
-    if (keys->key_right != prev_keys->key_right) {
-        send_scancode_event(BSP_INPUT_SCANCODE_ESCAPED_GREY_RIGHT, keys->key_right);
-        send_navigation_event(BSP_INPUT_NAVIGATION_KEY_RIGHT, keys->key_right, modifiers);
-    }
+    handle_arrow_key(ARROW_KEY_UP, keys->key_up, prev_keys->key_up, modifiers);
+    handle_arrow_key(ARROW_KEY_LEFT, keys->key_left, prev_keys->key_left, modifiers);
+    handle_arrow_key(ARROW_KEY_DOWN, keys->key_down, prev_keys->key_down, modifiers);
+    handle_arrow_key(ARROW_KEY_RIGHT, keys->key_right, prev_keys->key_right, modifiers);
     if (keys->key_volume_up != prev_keys->key_volume_up) {
         send_scancode_event(BSP_INPUT_SCANCODE_ESCAPED_VOLUME_UP, keys->key_volume_up);
         send_navigation_event(BSP_INPUT_NAVIGATION_KEY_VOLUME_UP, keys->key_volume_up, modifiers);
@@ -517,16 +588,14 @@ esp_err_t bsp_input_read_navigation_key(bsp_input_navigation_key_t key, bool* ou
             *out_state = current_keys.key_esc;
             break;
         case BSP_INPUT_NAVIGATION_KEY_LEFT:
-            *out_state = current_keys.key_left;
-            break;
         case BSP_INPUT_NAVIGATION_KEY_RIGHT:
-            *out_state = current_keys.key_right;
-            break;
         case BSP_INPUT_NAVIGATION_KEY_UP:
-            *out_state = current_keys.key_up;
-            break;
         case BSP_INPUT_NAVIGATION_KEY_DOWN:
-            *out_state = current_keys.key_down;
+        case BSP_INPUT_NAVIGATION_KEY_HOME:
+        case BSP_INPUT_NAVIGATION_KEY_END:
+        case BSP_INPUT_NAVIGATION_KEY_PGUP:
+        case BSP_INPUT_NAVIGATION_KEY_PGDN:
+            *out_state = arrow_key_read_navigation_key(key);
             break;
         case BSP_INPUT_NAVIGATION_KEY_RETURN:
             *out_state = current_keys.key_return;
@@ -761,9 +830,6 @@ esp_err_t bsp_input_read_scancode(bsp_input_scancode_t key, bool* out_state) {
         case BSP_INPUT_SCANCODE_SLASH:
             *out_state = current_keys.key_slash;
             break;
-        case BSP_INPUT_SCANCODE_ESCAPED_GREY_UP:
-            *out_state = current_keys.key_up;
-            break;
         case BSP_INPUT_SCANCODE_RIGHTSHIFT:
             *out_state = current_keys.key_shift_r;
             break;
@@ -785,14 +851,15 @@ esp_err_t bsp_input_read_scancode(bsp_input_scancode_t key, bool* out_state) {
         case BSP_INPUT_SCANCODE_ESCAPED_RALT:
             *out_state = current_keys.key_alt_r;
             break;
+        case BSP_INPUT_SCANCODE_ESCAPED_GREY_UP:
         case BSP_INPUT_SCANCODE_ESCAPED_GREY_LEFT:
-            *out_state = current_keys.key_left;
-            break;
         case BSP_INPUT_SCANCODE_ESCAPED_GREY_DOWN:
-            *out_state = current_keys.key_down;
-            break;
         case BSP_INPUT_SCANCODE_ESCAPED_GREY_RIGHT:
-            *out_state = current_keys.key_right;
+        case BSP_INPUT_SCANCODE_ESCAPED_GREY_PGUP:
+        case BSP_INPUT_SCANCODE_ESCAPED_GREY_HOME:
+        case BSP_INPUT_SCANCODE_ESCAPED_GREY_PGDN:
+        case BSP_INPUT_SCANCODE_ESCAPED_GREY_END:
+            *out_state = arrow_key_read_scancode(key);
             break;
         case BSP_INPUT_SCANCODE_ESCAPED_VOLUME_UP:
             *out_state = current_keys.key_volume_up;

@@ -82,6 +82,11 @@ set(ESP32S3_BSP_REQUIREMENTS
     "nicolaielectronics__ssd1680"
 )
 
+# BSP requirements only used on for ESP32-S31 targets
+set(ESP32S31_BSP_REQUIREMENTS
+    "esp_adc"
+)
+
 # -------------------------
 
 set(BSP_REQUIRES ${COMMON_BSP_REQUIREMENTS})
@@ -92,6 +97,8 @@ elseif("${IDF_TARGET}" STREQUAL "esp32p4")
     list(APPEND BSP_REQUIRES ${ESP32P4_BSP_REQUIREMENTS})
 elseif("${IDF_TARGET}" STREQUAL "esp32s3")
     list(APPEND BSP_REQUIRES ${ESP32S3_BSP_REQUIREMENTS})
+elseif("${IDF_TARGET}" STREQUAL "esp32s31")
+    list(APPEND BSP_REQUIRES ${ESP32S31_BSP_REQUIREMENTS})
 else()
     message(WARNING "BSP: unsupported target ${target}")
 endif()

@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "badge_bsp_gpio_buttons.h"
+#include "bsp/display.h"
+#include "bsp/i2c.h"
 #include "bsp/input.h"
 #include "driver/gpio.h"
 #include "esp_adc/adc_cali.h"
@@ -13,6 +15,9 @@
 #include "esp_adc/adc_oneshot.h"
 #include "esp_check.h"
 #include "esp_err.h"
+#include "esp_lcd_panel_io.h"
+#include "esp_lcd_touch.h"
+#include "esp_lcd_touch_gt1151.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -69,6 +74,9 @@ static adc_cali_handle_t         adc_cali           = NULL;
 static adc_channel_t             adc_channel        = ADC_CHANNEL_0;
 static TaskHandle_t              adc_task           = NULL;
 static volatile int              adc_button_pressed = ADC_BUTTON_NONE;
+
+static esp_lcd_panel_io_handle_t touch_io     = NULL;
+static esp_lcd_touch_handle_t    touch_handle = NULL;
 
 static int adc_buttons_classify(int millivolts) {
     int button   = ADC_BUTTON_NONE;
@@ -176,6 +184,40 @@ error:
     return ret;
 }
 
+static esp_err_t touch_initialize(void) {
+    i2c_master_bus_handle_t i2c_bus = NULL;
+    ESP_RETURN_ON_ERROR(bsp_i2c_primary_bus_get_handle(&i2c_bus), TAG, "Failed to get I2C bus");
+    ESP_RETURN_ON_FALSE(i2c_bus != NULL, ESP_ERR_INVALID_STATE, TAG, "I2C bus not initialized");
+
+    size_t display_h_res = 0;
+    size_t display_v_res = 0;
+    ESP_RETURN_ON_ERROR(bsp_display_get_parameters(&display_h_res, &display_v_res, NULL, NULL), TAG,
+                        "Failed to get display parameters");
+
+    esp_lcd_panel_io_i2c_config_t io_config = ESP_LCD_TOUCH_IO_I2C_GT1151_CONFIG();
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_i2c(i2c_bus, &io_config, &touch_io), TAG,
+                        "Failed to create touch panel IO");
+
+    esp_lcd_touch_config_t touch_config = {
+        .x_max        = display_h_res,
+        .y_max        = display_v_res,
+        .rst_gpio_num = GPIO_NUM_NC,
+        .int_gpio_num = GPIO_NUM_NC,
+    };
+    bsp_i2c_primary_bus_claim();
+    esp_err_t ret = esp_lcd_touch_new_i2c_gt1151(touch_io, &touch_config, &touch_handle);
+    bsp_i2c_primary_bus_release();
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to initialize GT1151: %s", esp_err_to_name(ret));
+        esp_lcd_panel_io_del(touch_io);
+        touch_io     = NULL;
+        touch_handle = NULL;
+        return ret;
+    }
+
+    return ESP_OK;
+}
+
 esp_err_t bsp_input_initialize(void) {
     if (event_queue == NULL) {
         event_queue = xQueueCreate(32, sizeof(bsp_input_event_t));
@@ -202,6 +244,14 @@ esp_err_t bsp_input_initialize(void) {
         if (res != ESP_OK) {
             ESP_LOGE(TAG, "Failed to initialize ADC buttons: %s", esp_err_to_name(res));
             if (ret == ESP_OK) ret = res;
+        }
+    }
+
+    // The launcher refuses to start when the BSP fails to initialize, the touch screen is optional
+    if (touch_handle == NULL) {
+        esp_err_t res = touch_initialize();
+        if (res != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to initialize touch screen: %s", esp_err_to_name(res));
         }
     }
 
@@ -239,5 +289,41 @@ esp_err_t bsp_input_read_navigation_key(bsp_input_navigation_key_t key, bool* ou
     if (bsp_gpio_buttons_read_navigation_key(gpio_buttons, key, out_state) != ESP_OK) {
         return ESP_ERR_NOT_SUPPORTED;
     }
+    return ESP_OK;
+}
+
+esp_err_t bsp_input_get_touch_coordinates(uint16_t* out_x, uint16_t* out_y, uint16_t* out_strength, uint8_t* out_count,
+                                          uint8_t max_count) {
+    if (out_x == NULL || out_y == NULL || out_count == NULL || max_count == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out_count = 0;
+    if (touch_handle == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    bsp_i2c_primary_bus_claim();
+    esp_err_t res = esp_lcd_touch_read_data(touch_handle);
+    bsp_i2c_primary_bus_release();
+    if (res != ESP_OK) {
+        return res;
+    }
+
+    esp_lcd_touch_point_data_t points[CONFIG_ESP_LCD_TOUCH_MAX_POINTS];
+    uint8_t limit = max_count < CONFIG_ESP_LCD_TOUCH_MAX_POINTS ? max_count : CONFIG_ESP_LCD_TOUCH_MAX_POINTS;
+    uint8_t count = 0;
+    res           = esp_lcd_touch_get_data(touch_handle, points, &count, limit);
+    if (res != ESP_OK) {
+        return res;
+    }
+
+    for (uint8_t i = 0; i < count; i++) {
+        out_x[i] = points[i].x;
+        out_y[i] = points[i].y;
+        if (out_strength != NULL) {
+            out_strength[i] = points[i].strength;
+        }
+    }
+    *out_count = count;
     return ESP_OK;
 }
